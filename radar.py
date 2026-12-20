@@ -122,8 +122,9 @@ def rpc(method, params=None, notification=False):
         MCP_URL,
         data=json.dumps(payload).encode("utf-8"),
         headers={
-            "Content-Type": "application/json",
-            "Accept": "application/json, text/event-stream"
+    "Content-Type": "application/json",
+    "Accept": "application/json, text/event-stream",
+    "User-Agent": "divar-mcp-client/1.0"
         }
     )
 
