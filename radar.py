@@ -96,9 +96,17 @@ def request_json(url, data=None, headers=None):
         headers=headers or {},
         method="POST" if data is not None else "GET"
     )
-    with urllib.request.urlopen(req, timeout=60) as response:
-        raw = response.read().decode("utf-8")
-        return json.loads(raw) if raw else {}
+
+    try:
+        with urllib.request.urlopen(req, timeout=60) as response:
+            raw = response.read().decode("utf-8")
+            return json.loads(raw) if raw else {}
+
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode("utf-8", errors="replace")
+        raise RuntimeError(
+            f"HTTP Error {error.code}: {detail}"
+        ) from error
 
 
 # ارتباط با سرویس MCP دیوار
