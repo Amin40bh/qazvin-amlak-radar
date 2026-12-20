@@ -1,3 +1,4 @@
+
 import os
 import json
 import time
@@ -5,7 +6,10 @@ import base64
 import urllib.request
 import urllib.error
 
-# تنظیمات اصلی
+# ==========================================
+# تنظیمات
+# ==========================================
+
 MCP_URL = "https://divar-mcp.mmdju2.workers.dev/mcp"
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
@@ -20,7 +24,6 @@ STATE_FILE = "seen_ads.json"
 MAX_PAGES = 5
 LIMIT = 30
 
-# دسته‌های آگهی ملکی
 CATEGORIES = [
     "apartment-sell",
     "house-villa-sell",
@@ -39,7 +42,6 @@ CATEGORIES = [
     "industry-agriculture-business-rent",
 ]
 
-# محدوده‌های اصلی و محله‌های اطراف
 TARGET_DISTRICTS = [
     "بلوار شمالی",
     "فلسطین",
@@ -93,17 +95,23 @@ TARGET_DISTRICTS = [
 ]
 
 
-# درخواست‌های اینترنتی
-def request_json(url, data=None, headers=None):
+# ==========================================
+# درخواست اینترنتی
+# ==========================================
+
+def request_json(url, data=None, headers=None, method=None):
+    if method is None:
+        method = "POST" if data is not None else "GET"
+
     req = urllib.request.Request(
         url,
         data=data,
         headers=headers or {},
-        method="POST" if data is not None else "GET"
+        method=method
     )
 
     try:
-        with urllib.request.urlopen(req, timeout=60) as response:
+        with urllib.request.urlopen(req, timeout=90) as response:
             raw = response.read().decode("utf-8")
             return json.loads(raw) if raw else {}
 
@@ -112,11 +120,14 @@ def request_json(url, data=None, headers=None):
             "utf-8",
             errors="replace"
         )
-        print(f"HTTP {error.code} for {url}: {detail}")
+        print(f"HTTP {error.code}: {detail}")
         raise
 
 
-# ارتباط با سرویس دیوار
+# ==========================================
+# ارتباط با دیوار
+# ==========================================
+
 rpc_id = 0
 
 
@@ -180,7 +191,10 @@ def mcp_tool(name, arguments):
     raise RuntimeError("پاسخ ابزار قابل خواندن نیست")
 
 
-# یکسان‌سازی نام محله‌ها
+# ==========================================
+# محله‌ها
+# ==========================================
+
 def normalize(text):
     text = str(text or "").strip()
 
@@ -189,11 +203,9 @@ def normalize(text):
         .replace("ك", "ک")
         .replace("\u200c", " ")
         .replace("‌", " ")
-        .replace("  ", " ")
     )
 
 
-# استخراج محله‌ها از پاسخ دیوار
 def extract_districts(data):
     found = []
 
@@ -211,12 +223,12 @@ def extract_districts(data):
 
     walk(data)
 
-    result = {}
-
     targets = {
-        normalize(x)
-        for x in TARGET_DISTRICTS
+        normalize(name)
+        for name in TARGET_DISTRICTS
     }
+
+    result = {}
 
     for item in found:
         if not isinstance(item, dict):
@@ -241,7 +253,10 @@ def extract_districts(data):
     return result
 
 
-# ذخیره اطلاعات آگهی‌های دیده‌شده در گیت‌هاب
+# ==========================================
+# ذخیره‌سازی در گیت‌هاب
+# ==========================================
+
 def github_url():
     return (
         f"https://api.github.com/repos/{GH_REPO}"
@@ -258,7 +273,6 @@ def github_headers():
     }
 
 
-# خواندن آگهی‌های قبلی
 def load_seen():
     try:
         data = request_json(
@@ -274,13 +288,12 @@ def load_seen():
 
     except urllib.error.HTTPError as error:
         if error.code == 404:
-            print("فایل آگهی‌های قبلی وجود ندارد؛ اجرای اولیه.")
+            print("فایل قبلی وجود ندارد؛ اجرای اولیه.")
             return set(), None
 
         raise
 
 
-# ذخیره آگهی‌های جدید
 def save_seen(seen, old_sha):
     content = json.dumps(
         sorted(seen),
@@ -297,19 +310,24 @@ def save_seen(seen, old_sha):
     if old_sha:
         body["sha"] = old_sha
 
-    request_json(
+    result = request_json(
         github_url(),
         json.dumps(body).encode("utf-8"),
         {
             **github_headers(),
             "Content-Type": "application/json"
-        }
+        },
+        method="PUT"
     )
 
-    print("فهرست آگهی‌های دیده‌شده ذخیره شد.")
+    print("فهرست آگهی‌ها ذخیره شد.")
+    return result
 
 
-# ارسال پیام به تلگرام
+# ==========================================
+# تلگرام
+# ==========================================
+
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
 
@@ -328,10 +346,13 @@ def send_telegram(message):
     )
 
     if not result.get("ok"):
-        raise RuntimeError("ارسال تلگرام ناموفق بود")
+        raise RuntimeError(f"خطای تلگرام: {result}")
 
 
-# آماده‌سازی متن آگهی
+# ==========================================
+# ساخت پیام آگهی
+# ==========================================
+
 def format_ad(ad):
     title = ad.get("title", "بدون عنوان")
     district = ad.get("district") or "نامشخص"
@@ -340,23 +361,18 @@ def format_ad(ad):
     deposit = ad.get("deposit_toman")
     size = ad.get("size_sqm")
 
-    price_text = (
-        f"{price:,} تومان"
-        if isinstance(price, (int, float))
-        else "توافقی / اعلام نشده"
-    )
+    if isinstance(price, (int, float)):
+        price_text = f"{price:,.0f} تومان"
+    else:
+        price_text = "اعلام نشده"
 
-    deposit_text = (
-        f"\nودیعه: {deposit:,} تومان"
-        if isinstance(deposit, (int, float))
-        else ""
-    )
+    deposit_text = ""
+    if isinstance(deposit, (int, float)):
+        deposit_text = f"\nودیعه: {deposit:,.0f} تومان"
 
-    size_text = (
-        f"\nمتراژ: {size} متر"
-        if size
-        else ""
-    )
+    size_text = ""
+    if size:
+        size_text = f"\nمتراژ: {size} متر"
 
     return (
         "🏠 آگهی شخصی جدید قزوین\n\n"
@@ -369,11 +385,14 @@ def format_ad(ad):
     )
 
 
-# اجرای اصلی رادار
+# ==========================================
+# اجرای رادار
+# ==========================================
+
 def main():
     print("شروع رادار املاک قزوین")
 
-    # اتصال اولیه به دیوار
+    # اتصال به سرویس
     rpc(
         "initialize",
         {
@@ -394,12 +413,11 @@ def main():
 
     # خواندن آگهی‌های قبلی
     seen, old_sha = load_seen()
+    new_seen = set(seen)
 
-    first_run = len(seen) == 0
+    print("اجرای اولیه:", len(seen) == 0)
 
-    print("اجرای اولیه:", first_run)
-
-    # دریافت محله‌های قزوین
+    # دریافت محله‌ها
     suggested = mcp_tool(
         "divar_suggest",
         {
@@ -411,24 +429,12 @@ def main():
     districts = extract_districts(suggested)
 
     if not districts:
-        raise RuntimeError(
-            "شناسه محله‌ها دریافت نشد؛ "
-            "برای جلوگیری از جست‌وجوی اشتباه متوقف شد."
-        )
-
-    print(
-        "تعداد محله‌های شناسایی‌شده:",
-        len(districts)
-    )
-
-    print(
-        "محله‌های شناسایی‌شده:",
-        list(districts.values())
-    )
+        raise RuntimeError("هیچ محله‌ای شناسایی نشد.")
 
     district_ids = list(districts.keys())
 
-    new_seen = set(seen)
+    print("تعداد محله‌های شناسایی‌شده:", len(districts))
+    print("محله‌ها:", list(districts.values()))
 
     sent = 0
     checked = 0
@@ -436,7 +442,6 @@ def main():
 
     # جست‌وجوی دسته‌های ملکی
     for category in CATEGORIES:
-
         try:
             result = mcp_tool(
                 "search_ads",
@@ -461,7 +466,6 @@ def main():
 
             # دریافت جزئیات آگهی‌ها
             for start in range(0, len(tokens), 10):
-
                 batch = tokens[start:start + 10]
 
                 details = mcp_tool(
@@ -471,16 +475,13 @@ def main():
                     }
                 )
 
-                ads = details.get("ads", [])
-
-                for ad in ads:
-
+                for ad in details.get("ads", []):
                     token = ad.get("token")
 
                     if not token or token in new_seen:
                         continue
 
-                    # فقط آگهی‌های فروشنده شخصی
+                    # فقط فروشنده شخصی
                     if ad.get("seller_type") != "personal":
                         continue
 
@@ -495,34 +496,24 @@ def main():
 
         except Exception as error:
             errors += 1
+            print("خطا در دسته", category, ":", error)
 
-            print(
-                "خطا در",
-                category,
-                ":",
-                error
-            )
-
-    # اگر تمام جست‌وجوها شکست خوردند، ذخیره نکن
     if errors == len(CATEGORIES):
-        raise RuntimeError(
-            "تمام جست‌وجوها ناموفق بودند؛ وضعیت ذخیره نشد."
-        )
+        raise RuntimeError("تمام جست‌وجوها ناموفق بودند.")
 
-    # ذخیره وضعیت آگهی‌ها
+    # ذخیره وضعیت با روش صحیح PUT
     save_seen(new_seen, old_sha)
 
-    # گزارش نهایی
+    # گزارش تلگرام
     report = (
         "📊 گزارش رادار املاک قزوین\n\n"
-        f"تعداد آگهی‌های بررسی‌شده: {checked}\n"
+        f"آگهی‌های بررسی‌شده: {checked}\n"
         f"آگهی‌های شخصی ارسال‌شده: {sent}\n"
         f"دسته‌های دارای خطا: {errors}\n"
-        f"تعداد آگهی‌های ثبت‌شده: {len(new_seen)}"
+        f"آگهی‌های ثبت‌شده: {len(new_seen)}"
     )
 
     send_telegram(report)
-
     print(report)
 
 
