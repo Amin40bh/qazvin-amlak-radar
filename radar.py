@@ -14,7 +14,6 @@ MCP_URL = "https://divar-mcp.mmdju2.workers.dev/mcp"
 
 BOT_TOKEN = os.environ["BOT_TOKEN"]
 CHAT_ID = os.environ["CHAT_ID"]
-
 GH_TOKEN = os.environ["GITHUB_TOKEN"]
 GH_REPO = os.environ["GITHUB_REPOSITORY"]
 GH_BRANCH = os.getenv("GITHUB_REF_NAME", "main")
@@ -125,7 +124,7 @@ def request_json(url, data=None, headers=None, method=None):
 
 
 # ==========================================
-# ارتباط با دیوار
+# ارتباط با MCP دیوار
 # ==========================================
 
 rpc_id = 0
@@ -150,7 +149,7 @@ def rpc(method, params=None, notification=False):
         headers={
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
-            "User-Agent": "divar-mcp-client/1.0"
+            "User-Agent": "qazvin-amlak-radar/1.0"
         }
     )
 
@@ -160,9 +159,15 @@ def rpc(method, params=None, notification=False):
     if notification or not raw:
         return {}
 
-    for line in raw.splitlines():
-        if line.startswith("data:"):
-            raw = line[5:].strip()
+    # پشتیبانی از پاسخ JSON و SSE
+    if "data:" in raw:
+        data_lines = [
+            line[5:].strip()
+            for line in raw.splitlines()
+            if line.startswith("data:")
+        ]
+        if data_lines:
+            raw = data_lines[-1]
 
     return json.loads(raw)
 
@@ -188,7 +193,7 @@ def mcp_tool(name, arguments):
         if item.get("type") == "text":
             return json.loads(item["text"])
 
-    raise RuntimeError("پاسخ ابزار قابل خواندن نیست")
+    raise RuntimeError("پاسخ ابزار دیوار قابل خواندن نیست")
 
 
 # ==========================================
@@ -203,6 +208,7 @@ def normalize(text):
         .replace("ك", "ک")
         .replace("\u200c", " ")
         .replace("‌", " ")
+        .replace("  ", " ")
     )
 
 
@@ -310,7 +316,7 @@ def save_seen(seen, old_sha):
     if old_sha:
         body["sha"] = old_sha
 
-    result = request_json(
+    request_json(
         github_url(),
         json.dumps(body).encode("utf-8"),
         {
@@ -321,7 +327,6 @@ def save_seen(seen, old_sha):
     )
 
     print("فهرست آگهی‌ها ذخیره شد.")
-    return result
 
 
 # ==========================================
@@ -350,11 +355,25 @@ def send_telegram(message):
 
 
 # ==========================================
+# تشخیص فروشنده شخصی
+# ==========================================
+
+def is_personal_seller(ad):
+    # طبق مستندات دیوار، business_token
+    # برای فروشنده شخصی null است.
+
+    if "business_token" not in ad:
+        return False
+
+    return ad.get("business_token") is None
+
+
+# ==========================================
 # ساخت پیام آگهی
 # ==========================================
 
 def format_ad(ad):
-    title = ad.get("title", "بدون عنوان")
+    title = ad.get("title") or "بدون عنوان"
     district = ad.get("district") or "نامشخص"
 
     price = ad.get("price_toman")
@@ -364,7 +383,7 @@ def format_ad(ad):
     if isinstance(price, (int, float)):
         price_text = f"{price:,.0f} تومان"
     else:
-        price_text = "اعلام نشده"
+        price_text = "توافقی / اعلام نشده"
 
     deposit_text = ""
     if isinstance(deposit, (int, float)):
@@ -374,6 +393,8 @@ def format_ad(ad):
     if size:
         size_text = f"\nمتراژ: {size} متر"
 
+    url = ad.get("url") or ""
+
     return (
         "🏠 آگهی شخصی جدید قزوین\n\n"
         f"عنوان: {title}\n"
@@ -381,18 +402,18 @@ def format_ad(ad):
         f"قیمت: {price_text}"
         f"{deposit_text}"
         f"{size_text}\n\n"
-        f"لینک:\n{ad.get('url', '')}"
+        f"لینک:\n{url}"
     )
 
 
 # ==========================================
-# اجرای رادار
+# اجرای اصلی
 # ==========================================
 
 def main():
     print("شروع رادار املاک قزوین")
 
-    # اتصال به سرویس
+    # اتصال اولیه
     rpc(
         "initialize",
         {
@@ -400,7 +421,7 @@ def main():
             "capabilities": {},
             "clientInfo": {
                 "name": "qazvin-radar",
-                "version": "1.0"
+                "version": "2.0"
             }
         }
     )
@@ -411,13 +432,13 @@ def main():
         notification=True
     )
 
-    # خواندن آگهی‌های قبلی
+    # خواندن وضعیت قبلی
     seen, old_sha = load_seen()
     new_seen = set(seen)
 
     print("اجرای اولیه:", len(seen) == 0)
 
-    # دریافت محله‌ها
+    # دریافت محله‌های قزوین
     suggested = mcp_tool(
         "divar_suggest",
         {
@@ -434,14 +455,23 @@ def main():
     district_ids = list(districts.keys())
 
     print("تعداد محله‌های شناسایی‌شده:", len(districts))
-    print("محله‌ها:", list(districts.values()))
+    print("محله‌های شناسایی‌شده:", list(districts.values()))
 
-    sent = 0
+    if len(districts) < 10:
+        print(
+            "هشدار: تعداد محله‌های شناسایی‌شده کم است؛ "
+            "پوشش محدوده هنوز کامل نیست."
+        )
+
     checked = 0
+    sent = 0
+    business_count = 0
+    unknown_count = 0
     errors = 0
 
     # جست‌وجوی دسته‌های ملکی
     for category in CATEGORIES:
+
         try:
             result = mcp_tool(
                 "search_ads",
@@ -449,10 +479,24 @@ def main():
                     "city": "qazvin",
                     "category": category,
                     "districts": district_ids,
+                    "seller_type": "personal",
                     "limit": LIMIT,
                     "pages": MAX_PAGES
                 }
             )
+
+            # گزارش فیلترهای پذیرفته‌نشده
+            if result.get("seller_type_note"):
+                print(
+                    "هشدار فیلتر فروشنده:",
+                    result["seller_type_note"]
+                )
+
+            if result.get("filters_not_applied"):
+                print(
+                    "فیلترهای اعمال‌نشده:",
+                    result["filters_not_applied"]
+                )
 
             items = result.get("items", [])
 
@@ -464,8 +508,15 @@ def main():
 
             checked += len(tokens)
 
+            print(
+                category,
+                "- آگهی پیدا شده:",
+                len(tokens)
+            )
+
             # دریافت جزئیات آگهی‌ها
             for start in range(0, len(tokens), 10):
+
                 batch = tokens[start:start + 10]
 
                 details = mcp_tool(
@@ -475,22 +526,39 @@ def main():
                     }
                 )
 
-                for ad in details.get("ads", []):
+                ads = details.get("ads", [])
+
+                for ad in ads:
+
                     token = ad.get("token")
 
                     if not token or token in new_seen:
                         continue
 
-                    # فقط فروشنده شخصی
-                    if ad.get("seller_type") != "personal":
+                    # اگر اطلاعات فروشنده موجود نباشد
+                    if "business_token" not in ad:
+                        unknown_count += 1
+                        print(
+                            "اطلاعات فروشنده ناقص:",
+                            token
+                        )
                         continue
 
+                    # آگهی مشاور یا کسب‌وکار
+                    if not is_personal_seller(ad):
+                        business_count += 1
+                        new_seen.add(token)
+                        continue
+
+                    # ارسال آگهی شخصی
                     send_telegram(format_ad(ad))
 
                     new_seen.add(token)
                     sent += 1
 
-                    time.sleep(0.15)
+                    print("آگهی شخصی ارسال شد:", token)
+
+                    time.sleep(0.2)
 
             print(category, "انجام شد")
 
@@ -498,19 +566,25 @@ def main():
             errors += 1
             print("خطا در دسته", category, ":", error)
 
+    # اگر تمام دسته‌ها شکست خوردند
     if errors == len(CATEGORIES):
-        raise RuntimeError("تمام جست‌وجوها ناموفق بودند.")
+        raise RuntimeError(
+            "تمام جست‌وجوها ناموفق بودند؛ ذخیره انجام نشد."
+        )
 
-    # ذخیره وضعیت با روش صحیح PUT
+    # ذخیره وضعیت
     save_seen(new_seen, old_sha)
 
-    # گزارش تلگرام
+    # گزارش نهایی
     report = (
         "📊 گزارش رادار املاک قزوین\n\n"
         f"آگهی‌های بررسی‌شده: {checked}\n"
         f"آگهی‌های شخصی ارسال‌شده: {sent}\n"
+        f"آگهی‌های مشاور/کسب‌وکار: {business_count}\n"
+        f"آگهی‌های با اطلاعات فروشنده ناقص: {unknown_count}\n"
         f"دسته‌های دارای خطا: {errors}\n"
-        f"آگهی‌های ثبت‌شده: {len(new_seen)}"
+        f"آگهی‌های ثبت‌شده: {len(new_seen)}\n"
+        f"محله‌های شناسایی‌شده: {len(districts)}"
     )
 
     send_telegram(report)
