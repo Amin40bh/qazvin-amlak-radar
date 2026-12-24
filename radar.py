@@ -5,12 +5,11 @@ import time
 import base64
 import urllib.request
 import urllib.error
-from datetime import datetime
-from zoneinfo import ZoneInfo
+from datetime import datetime, timezone, timedelta
 
-# =========================
-# تنظیمات اصلی
-# =========================
+# ==========================================
+# تنظیمات اصلی - ساختار نسخه قبلی
+# ==========================================
 
 MCP_URL = "https://divar-mcp.mmdju2.workers.dev/mcp"
 
@@ -43,26 +42,39 @@ CATEGORIES = [
     "industry-agriculture-business-rent",
 ]
 
-# =========================
-# ارتباط HTTP
-# =========================
 
-def request_json(url, data=None, headers=None):
+# ==========================================
+# درخواست اینترنتی - حفظ روش قبلی
+# ==========================================
+
+def request_json(url, data=None, headers=None, method=None):
+    if method is None:
+        method = "POST" if data is not None else "GET"
+
     req = urllib.request.Request(
         url,
         data=data,
         headers=headers or {},
-        method="POST" if data is not None else "GET"
+        method=method
     )
 
-    with urllib.request.urlopen(req, timeout=90) as response:
-        raw = response.read().decode("utf-8")
-        return json.loads(raw) if raw else {}
+    try:
+        with urllib.request.urlopen(req, timeout=90) as response:
+            raw = response.read().decode("utf-8")
+            return json.loads(raw) if raw else {}
+
+    except urllib.error.HTTPError as error:
+        detail = error.read().decode(
+            "utf-8",
+            errors="replace"
+        )
+        print(f"HTTP {error.code}: {detail}")
+        raise
 
 
-# =========================
-# ارتباط MCP دیوار
-# =========================
+# ==========================================
+# ارتباط با MCP دیوار - حفظ روش قبلی
+# ==========================================
 
 rpc_id = 0
 
@@ -86,7 +98,7 @@ def rpc(method, params=None, notification=False):
         headers={
             "Content-Type": "application/json",
             "Accept": "application/json, text/event-stream",
-            "User-Agent": "divar-mcp-client/1.0"
+            "User-Agent": "qazvin-amlak-radar/1.0"
         }
     )
 
@@ -96,9 +108,15 @@ def rpc(method, params=None, notification=False):
     if notification or not raw:
         return {}
 
-    for line in raw.splitlines():
-        if line.startswith("data:"):
-            return json.loads(line[5:].strip())
+    if "data:" in raw:
+        data_lines = [
+            line[5:].strip()
+            for line in raw.splitlines()
+            if line.startswith("data:")
+        ]
+
+        if data_lines:
+            raw = data_lines[-1]
 
     return json.loads(raw)
 
@@ -106,7 +124,10 @@ def rpc(method, params=None, notification=False):
 def mcp_tool(name, arguments):
     result = rpc(
         "tools/call",
-        {"name": name, "arguments": arguments}
+        {
+            "name": name,
+            "arguments": arguments
+        }
     )
 
     if "error" in result:
@@ -121,12 +142,12 @@ def mcp_tool(name, arguments):
         if item.get("type") == "text":
             return json.loads(item["text"])
 
-    raise RuntimeError("پاسخ MCP قابل خواندن نیست")
+    raise RuntimeError("پاسخ ابزار دیوار قابل خواندن نیست")
 
 
-# =========================
-# ذخیره دائمی آگهی‌ها
-# =========================
+# ==========================================
+# ذخیره‌سازی GitHub - حفظ API قبلی
+# ==========================================
 
 def github_url():
     return (
@@ -155,17 +176,40 @@ def load_seen():
             data["content"].replace("\n", "")
         ).decode("utf-8")
 
-        return set(json.loads(content)), data["sha"]
+        saved = json.loads(content)
+
+        # سازگاری با فایل قدیمی که آرایه بوده
+        if isinstance(saved, list):
+            seen = set(str(x) for x in saved)
+            initialized = len(seen) > 0
+
+        elif isinstance(saved, dict):
+            seen = set(
+                str(x) for x in saved.get("seen", [])
+            )
+            initialized = saved.get("initialized", False)
+
+        else:
+            raise RuntimeError("ساختار seen_ads.json نامعتبر است")
+
+        return seen, data["sha"], initialized
 
     except urllib.error.HTTPError as error:
         if error.code == 404:
-            return set(), None
+            print("فایل قبلی وجود ندارد.")
+            return set(), None, False
+
         raise
 
 
-def save_seen(seen, old_sha):
+def save_seen(seen, old_sha, initialized=True):
+    content_data = {
+        "initialized": initialized,
+        "seen": sorted(seen)
+    }
+
     content = json.dumps(
-        sorted(seen),
+        content_data,
         ensure_ascii=False,
         indent=2
     ).encode("utf-8")
@@ -179,21 +223,24 @@ def save_seen(seen, old_sha):
     if old_sha:
         body["sha"] = old_sha
 
-    request_json(
+    result = request_json(
         github_url(),
         json.dumps(body).encode("utf-8"),
         {
             **github_headers(),
             "Content-Type": "application/json"
-        }
+        },
+        method="PUT"
     )
 
-    print("شناسه آگهی‌ها ذخیره شدند.")
+    print("فهرست آگهی‌ها ذخیره شد.")
+
+    return result.get("content", {}).get("sha")
 
 
-# =========================
-# ارسال تلگرام
-# =========================
+# ==========================================
+# تلگرام - حفظ روش قبلی
+# ==========================================
 
 def send_telegram(message):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/sendMessage"
@@ -207,35 +254,48 @@ def send_telegram(message):
     result = request_json(
         url,
         json.dumps(body).encode("utf-8"),
-        {"Content-Type": "application/json"}
+        {
+            "Content-Type": "application/json"
+        }
     )
 
     if not result.get("ok"):
-        raise RuntimeError("ارسال پیام تلگرام ناموفق بود")
+        raise RuntimeError(f"خطای تلگرام: {result}")
+
+    return True
 
 
-# =========================
+# ==========================================
 # استخراج مشخصات آگهی
-# =========================
+# ==========================================
 
 def normalize(value):
-    return str(value or "").strip().replace("ي", "ی").replace("ك", "ک")
+    return (
+        str(value or "")
+        .strip()
+        .replace("ي", "ی")
+        .replace("ك", "ک")
+    )
 
 
-def find_value(obj, aliases):
-    if isinstance(obj, dict):
+def find_value(data, aliases):
+    if isinstance(data, dict):
         for key in aliases:
-            if key in obj and obj[key] not in (None, ""):
-                return obj[key]
+            value = data.get(key)
 
-        for value in obj.values():
+            if value not in (None, ""):
+                return value
+
+        for value in data.values():
             found = find_value(value, aliases)
+
             if found not in (None, ""):
                 return found
 
-    elif isinstance(obj, list):
-        for item in obj:
+    elif isinstance(data, list):
+        for item in data:
             found = find_value(item, aliases)
+
             if found not in (None, ""):
                 return found
 
@@ -252,19 +312,33 @@ def display(value, default="نامشخص"):
             or value.get("value")
             or value.get("text")
             or value.get("label")
+            or value.get("name")
         )
 
-    if value is None:
+    if value is None or value == "":
         return default
 
     return str(value)
 
 
 def money(value):
+    if value is None or value == "":
+        return "اعلام نشده"
+
     if isinstance(value, (int, float)):
         return f"{value:,.0f} تومان"
 
     return display(value, "اعلام نشده")
+
+
+def seller_type(ad):
+    if "business_token" not in ad:
+        return "نامشخص"
+
+    if ad.get("business_token") is None:
+        return "شخصی"
+
+    return "مشاور / کسب‌وکار"
 
 
 def format_ad(ad):
@@ -297,7 +371,7 @@ def format_ad(ad):
     ))
 
     price = money(find_value(
-        ad, ["price_toman", "price", "total_price"]
+        ad, ["price_toman", "total_price", "price"]
     ))
 
     deposit = money(find_value(
@@ -316,20 +390,17 @@ def format_ad(ad):
         ad, ["phone", "phone_number", "mobile"]
     ))
 
-    seller = display(find_value(
-        ad, ["seller_type", "business_type", "user_type"]
-    ))
-
     url = display(find_value(
         ad, ["url", "web_url", "share_url", "link"]
     ), "لینک در اطلاعات دریافتی موجود نیست")
 
-    detected = datetime.now(
-        ZoneInfo("Asia/Tehran")
-    ).strftime("%Y/%m/%d - %H:%M")
+    detected = (
+        datetime.now(timezone(timedelta(hours=3, minutes=30)))
+        .strftime("%Y/%m/%d - %H:%M")
+    )
 
     return (
-        "🆕 آگهی جدید املاک\n"
+        "🆕 آگهی جدید املاک قزوین\n"
         "━━━━━━━━━━━━━━\n\n"
         f"🏠 عنوان: {title}\n"
         f"📍 محله: {district}\n"
@@ -344,43 +415,68 @@ def format_ad(ad):
         f"اجاره ماهانه: {rent}\n\n"
         "📝 توضیحات فروشنده:\n"
         f"{description[:1200]}\n\n"
-        f"👤 نوع فروشنده: {seller}\n"
+        f"👤 نوع فروشنده: {seller_type(ad)}\n"
         f"📞 شماره تماس: {phone}\n\n"
         f"🕒 زمان شناسایی: {detected}\n\n"
         f"🔗 لینک آگهی:\n{url}"
     )
 
 
-# =========================
+# ==========================================
+# دریافت جزئیات آگهی‌های جدید
+# ==========================================
+
+def get_ad_details(tokens):
+    details = mcp_tool(
+        "get_ads_batch",
+        {"tokens": tokens}
+    )
+
+    ads = details.get("ads", [])
+
+    return {
+        str(ad.get("token")): ad
+        for ad in ads
+        if ad.get("token")
+    }
+
+
+# ==========================================
 # اجرای اصلی رادار
-# =========================
+# ==========================================
 
 def main():
     print("شروع رادار املاک")
 
-    rpc("initialize", {
-        "protocolVersion": "2024-11-05",
-        "capabilities": {},
-        "clientInfo": {
-            "name": "qazvin-radar",
-            "version": "2.0"
+    # اتصال MCP
+    rpc(
+        "initialize",
+        {
+            "protocolVersion": "2024-11-05",
+            "capabilities": {},
+            "clientInfo": {
+                "name": "qazvin-radar",
+                "version": "2.0"
+            }
         }
-    })
+    )
 
-    rpc("notifications/initialized", {}, notification=True)
+    rpc(
+        "notifications/initialized",
+        {},
+        notification=True
+    )
 
-    seen, old_sha = load_seen()
+    # خواندن شناسه‌های قبلی
+    seen, old_sha, initialized = load_seen()
 
-    first_run = len(seen) == 0
+    print("تعداد آگهی‌های قبلی:", len(seen))
+    print("وضعیت اولیه:", initialized)
 
-    print("اجرای اولیه:", first_run)
-
-    # دریافت آگهی‌های تمام مناطق قزوین
     discovered = set()
-    new_tokens = set()
-
     errors = 0
 
+    # جست‌وجوی تمام دسته‌ها بدون محدودیت محله
     for category in CATEGORIES:
         try:
             result = mcp_tool(
@@ -403,100 +499,133 @@ def main():
 
             discovered.update(tokens)
 
-            if not first_run:
-                new_tokens.update(tokens - seen)
-
-            print(category, "تعداد:", len(tokens))
+            print(
+                category,
+                "- آگهی پیدا شده:",
+                len(tokens)
+            )
 
         except Exception as error:
             errors += 1
-            print("خطا در دسته", category, error)
+            print("خطا در دسته", category, ":", error)
 
-    # اجرای اول فقط ثبت آگهی‌های موجود
-    if first_run:
+    # اگر همه دسته‌ها خطا داشتند، ادامه نده
+    if errors == len(CATEGORIES):
+        raise RuntimeError(
+            "تمام جست‌وجوها ناموفق بودند؛ وضعیت تغییر نکرد."
+        )
+
+    # ======================================
+    # اجرای اولیه: فقط ثبت آگهی‌های موجود
+    # ======================================
+
+    if not initialized:
         if errors:
             raise RuntimeError(
-                "اجرای اولیه ناقص بود؛ برای جلوگیری از ارسال "
-                "آگهی‌های قدیمی، وضعیت ذخیره نشد."
+                "اجرای اولیه ناقص بود؛ برای جلوگیری از "
+                "ارسال اشتباه آگهی‌های قدیمی، وضعیت ذخیره نشد."
             )
 
         if not discovered:
             raise RuntimeError(
-                "هیچ آگهی‌ای دریافت نشد؛ وضعیت ذخیره نشد."
+                "هیچ آگهی‌ای دریافت نشد؛ اجرای اولیه تکمیل نشد."
             )
 
-        save_seen(discovered, old_sha)
+        save_seen(
+            discovered,
+            old_sha,
+            initialized=True
+        )
 
         print(
-            "اجرای اولیه تمام شد. تعداد آگهی‌های ثبت‌شده:",
+            "اجرای اولیه موفق بود. تعداد آگهی‌های ثبت‌شده:",
             len(discovered)
+        )
+
+        send_telegram(
+            "✅ رادار املاک فعال شد.\n\n"
+            f"تعداد آگهی‌های موجود ثبت‌شده: {len(discovered)}\n"
+            "از اجرای بعدی فقط آگهی‌های جدید ارسال می‌شوند."
         )
 
         return
 
-    # اگر تمام دسته‌ها خطا داشتند، وضعیت تغییر نکند
-    if errors == len(CATEGORIES):
-        raise RuntimeError("تمام جست‌وجوها ناموفق بودند.")
+    # ======================================
+    # اجرای عادی: فقط آگهی‌های جدید
+    # ======================================
 
-    print("آگهی‌های جدید:", len(new_tokens))
+    new_tokens = discovered - seen
 
-    new_seen = set(seen)
+    print("تعداد آگهی‌های جدید:", len(new_tokens))
+
+    if not new_tokens:
+        print("آگهی جدیدی پیدا نشد.")
+
     sent = 0
     failed = 0
+    new_seen = set(seen)
+    current_sha = old_sha
 
-    # دریافت جزئیات آگهی‌های جدید
     tokens = sorted(new_tokens)
 
     for start in range(0, len(tokens), 10):
         batch = tokens[start:start + 10]
 
         try:
-            details = mcp_tool(
-                "get_ads_batch",
-                {"tokens": batch}
-            )
-
-            ads = details.get("ads", [])
-
-            returned = {
-                str(ad.get("token")): ad
-                for ad in ads
-                if ad.get("token")
-            }
-
-            for token in batch:
-                ad = returned.get(token)
-
-                if not ad:
-                    print("جزئیات دریافت نشد:", token)
-                    failed += 1
-                    continue
-
-                try:
-                    send_telegram(format_ad(ad))
-
-                    # فقط پس از ارسال موفق ثبت شود
-                    new_seen.add(token)
-                    sent += 1
-
-                    print("ارسال موفق:", token)
-                    time.sleep(0.3)
-
-                except Exception as error:
-                    failed += 1
-                    print("خطای ارسال:", token, error)
+            ads = get_ad_details(batch)
 
         except Exception as error:
             failed += len(batch)
-            print("خطای دریافت جزئیات:", error)
+            print("خطا در دریافت جزئیات:", error)
+            continue
 
-    # ذخیره شناسه‌ها پس از ارسال
-    if new_seen != seen:
-        save_seen(new_seen, old_sha)
+        for token in batch:
+            ad = ads.get(token)
 
-    print("آگهی‌های ارسال‌شده:", sent)
-    print("آگهی‌های ناموفق:", failed)
-    print("تعداد کل شناسه‌های ثبت‌شده:", len(new_seen))
+            if not ad:
+                failed += 1
+                print("جزئیات آگهی موجود نیست:", token)
+                continue
+
+            try:
+                send_telegram(format_ad(ad))
+
+                # ذخیره پس از ارسال موفق هر آگهی
+                new_seen.add(token)
+
+                current_sha = save_seen(
+                    new_seen,
+                    current_sha,
+                    initialized=True
+                )
+
+                sent += 1
+
+                print("آگهی ارسال و ثبت شد:", token)
+
+                time.sleep(0.3)
+
+            except Exception as error:
+                failed += 1
+                print("خطا در ارسال یا ذخیره:", token, error)
+
+    # ======================================
+    # گزارش نهایی
+    # ======================================
+
+    report = (
+        "📊 گزارش رادار املاک قزوین\n\n"
+        f"آگهی‌های بررسی‌شده: {len(discovered)}\n"
+        f"آگهی‌های جدید: {len(new_tokens)}\n"
+        f"آگهی‌های ارسال‌شده: {sent}\n"
+        f"آگهی‌های ناموفق: {failed}\n"
+        f"دسته‌های دارای خطا: {errors}\n"
+        f"مجموع آگهی‌های ثبت‌شده: {len(new_seen)}"
+    )
+
+    print(report)
+
+    send_telegram(report)
 
 
 if __name__ == "__main__":
